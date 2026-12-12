@@ -23,6 +23,7 @@ import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import javax.servlet.ServletException;
 import javax.servlet.ServletResponse;
@@ -640,7 +641,8 @@ public class ResourceHttpRequestHandler extends WebContentGenerator
 	 * @since 3.0.6
 	 */
 	protected boolean isInvalidPath(String path) {
-		if (path.contains("WEB-INF") || path.contains("META-INF")) {
+		String pathLowerCase = path.toLowerCase(Locale.ROOT);
+		if (pathLowerCase.contains("web-inf") || pathLowerCase.contains("meta-inf")) {
 			if (logger.isTraceEnabled()) {
 				logger.trace("Path with \"WEB-INF\" or \"META-INF\": [" + path + "]");
 			}

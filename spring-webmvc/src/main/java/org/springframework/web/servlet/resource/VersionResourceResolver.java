@@ -19,20 +19,24 @@ package org.springframework.web.servlet.resource;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import javax.servlet.http.HttpServletRequest;
 
 import org.springframework.core.io.AbstractResource;
 import org.springframework.core.io.Resource;
 import org.springframework.util.AntPathMatcher;
+import org.springframework.util.ResourceUtils;
 import org.springframework.util.StringUtils;
 
 /**
@@ -177,6 +181,9 @@ public class VersionResourceResolver extends AbstractResourceResolver {
 		if (logger.isTraceEnabled()) {
 			logger.trace("Extracted version from path, re-resolving without version: \"" + simplePath + "\"");
 		}
+		if (shouldIgnoreInputPath(simplePath)) {
+			return null;
+		}
 
 		Resource baseResource = chain.resolveResource(request, simplePath, locations);
 		if (baseResource == null) {
@@ -197,6 +204,133 @@ public class VersionResourceResolver extends AbstractResourceResolver {
 			}
 			return null;
 		}
+	}
+
+	/**
+	 * Whether the given path, obtained after the version has been removed from
+	 * the request path, should be ignored rather than resolved against the
+	 * configured locations.
+	 * <p>Removing the version may yield a path that {@link ResourceHttpRequestHandler}
+	 * would have rejected as input, so the same checks are applied again: empty
+	 * paths, paths containing "WEB-INF" or "META-INF", URL paths, and paths
+	 * containing "../" after a call to {@link StringUtils#cleanPath}, also after
+	 * URL decoding.
+	 * @param path the version-less path to check
+	 * @return {@code true} if the path should be ignored, {@code false} otherwise
+	 */
+	private boolean shouldIgnoreInputPath(String path) {
+		if (!StringUtils.hasText(path) || isInvalidPath(path)) {
+			if (logger.isTraceEnabled()) {
+				logger.trace("Ignoring invalid resource path after version removal [" + path + "]");
+			}
+			return true;
+		}
+		if (isInvalidEncodedPath(path)) {
+			if (logger.isTraceEnabled()) {
+				logger.trace("Ignoring invalid resource path with escape sequences after version removal [" + path + "]");
+			}
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Check whether the given path contains invalid escape sequences,
+	 * mirroring {@code ResourceHttpRequestHandler#isInvalidEncodedPath}.
+	 * @param path the path to validate
+	 * @return {@code true} if the path is invalid, {@code false} otherwise
+	 */
+	private boolean isInvalidEncodedPath(String path) {
+		if (path.contains("%")) {
+			try {
+				// Use URLDecoder (vs UriUtils) to preserve potentially decoded UTF-8 chars
+				String decodedPath = URLDecoder.decode(path, "UTF-8");
+				if (isInvalidPath(decodedPath)) {
+					return true;
+				}
+				decodedPath = normalizeInputPath(decodedPath);
+				if (isInvalidPath(decodedPath)) {
+					return true;
+				}
+			}
+			catch (IllegalArgumentException ex) {
+				// May not be possible to decode...
+			}
+			catch (UnsupportedEncodingException ex) {
+				// Should never happen...
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Identifies invalid resource paths, mirroring
+	 * {@link ResourceHttpRequestHandler#isInvalidPath(String)}: rejects paths
+	 * that contain "WEB-INF" or "META-INF" (in any case), paths that represent
+	 * a URL or would represent one after the leading slash is removed, and
+	 * paths that contain "../" after a call to {@link StringUtils#cleanPath}.
+	 * @param path the path to validate
+	 * @return {@code true} if the path is invalid, {@code false} otherwise
+	 */
+	private boolean isInvalidPath(String path) {
+		String pathLowerCase = path.toLowerCase(Locale.ROOT);
+		if (pathLowerCase.contains("web-inf") || pathLowerCase.contains("meta-inf")) {
+			if (logger.isTraceEnabled()) {
+				logger.trace("Path with \"WEB-INF\" or \"META-INF\": [" + path + "]");
+			}
+			return true;
+		}
+		if (path.contains(":/")) {
+			String relativePath = (path.charAt(0) == '/' ? path.substring(1) : path);
+			if (ResourceUtils.isUrl(relativePath) || relativePath.startsWith("url:")) {
+				if (logger.isTraceEnabled()) {
+					logger.trace("Path represents URL or has \"url:\" prefix: [" + path + "]");
+				}
+				return true;
+			}
+		}
+		if (path.contains("..") && StringUtils.cleanPath(path).contains("../")) {
+			if (logger.isTraceEnabled()) {
+				logger.trace("Path contains \"../\" after call to StringUtils#cleanPath: [" + path + "]");
+			}
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Normalize the given path the same way as
+	 * {@link ResourceHttpRequestHandler#processPath(String)} does by default:
+	 * replace backslash with forward slash, collapse duplicate slashes, and
+	 * reduce any combination of leading slash and control characters to a
+	 * single "/" or "".
+	 */
+	private static String normalizeInputPath(String path) {
+		path = StringUtils.replace(path, "\\", "/");
+		StringBuilder sb = new StringBuilder(path.length());
+		char prev = 0;
+		for (int i = 0; i < path.length(); i++) {
+			char curr = path.charAt(i);
+			if (curr != '/' || prev != '/') {
+				sb.append(curr);
+			}
+			prev = curr;
+		}
+		path = sb.toString();
+		boolean slash = false;
+		for (int i = 0; i < path.length(); i++) {
+			char curr = path.charAt(i);
+			if (curr == '/') {
+				slash = true;
+			}
+			else if (curr > ' ' && curr != 127) {
+				if (i == 0 || (i == 1 && slash)) {
+					return path;
+				}
+				return (slash ? "/" + path.substring(i) : path.substring(i));
+			}
+		}
+		return (slash ? "/" : "");
 	}
 
 	@Override
